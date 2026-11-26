@@ -1,0 +1,63 @@
+{
+  "dataset": "CS5489 AIGC Detection 2026 validation (500 images)",
+  "model": "Weighted BCE reproduction (CPU), threshold tuned on validation",
+  "metric": "micro-IoU over original-resolution pixels",
+  "rows": [
+    {
+      "threshold": 0.5,
+      "variant": "base",
+      "iou": 0.1292,
+      "precision": 0.2931,
+      "recall": 0.1876,
+      "pred_fg": 0.0836
+    },
+    {
+      "threshold": 0.4,
+      "variant": "base",
+      "iou": 0.1522,
+      "precision": 0.2195,
+      "recall": 0.3316,
+      "pred_fg": 0.1975
+    },
+    {
+      "threshold": 0.4,
+      "variant": "tta+fill",
+      "iou": 0.1576,
+      "precision": 0.2228,
+      "recall": 0.3502,
+      "pred_fg": 0.2055
+    },
+    {
+      "threshold": 0.35,
+      "variant": "base",
+      "iou": 0.1755,
+      "precision": 0.2043,
+      "recall": 0.5549,
+      "pred_fg": 0.355
+    },
+    {
+      "threshold": 0.35,
+      "variant": "tta",
+      "iou": 0.1772,
+      "precision": 0.2043,
+      "recall": 0.5725,
+      "pred_fg": 0.3663
+    },
+    {
+      "threshold": 0.35,
+      "variant": "tta+fill",
+      "iou": 0.179,
+      "precision": 0.2019,
+      "recall": 0.6124,
+      "pred_fg": 0.3964
+    },
+    {
+      "threshold": 0.3,
+      "variant": "tta+fill",
+      "iou": 0.1602,
+      "precision": 0.1656,
+      "recall": 0.8326,
+      "pred_fg": 0.6572
+    }
+  ]
+}
