@@ -1,0 +1,10 @@
+{
+  "model": "ResNet18-UNet, fine-tuned from the 4500 checkpoint",
+  "data": "all 5000 images, no validation split",
+  "threshold": 0.45,
+  "inference": "hflip TTA + binary_fill_holes",
+  "submission_rows": 500,
+  "empty_masks": 34,
+  "predicted_fg": 0.1189,
+  "clean_validation_reference": 0.3503
+}
