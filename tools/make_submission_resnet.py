@@ -1,7 +1,8 @@
-"""Generate the submission with Tier-0 tricks: threshold 0.35 + flip TTA + fill."""
+"""Generate a submission from a ResNet18-UNet checkpoint on CPU."""
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -17,10 +18,8 @@ CAND = Path(
     r"\experiments\phase6\submission_candidate"
 )
 sys.path.insert(0, str(CAND))
-from project import SmallUNet, image_tensor  # noqa: E402
-
-DATA = Path(r"D:\AIGC_Dataset")
-THRESHOLD = 0.35
+sys.path.insert(0, r"C:\Users\liao\Desktop\Machine Learning (1105)")
+from resnet_unet import ResNet18UNet  # noqa: E402
 
 
 def mask_to_rle(mask: np.ndarray) -> str:
@@ -33,14 +32,21 @@ def mask_to_rle(mask: np.ndarray) -> str:
 
 
 def main() -> None:
-    state = torch.load(CAND / "reproduction" / "model.pth", map_location="cpu", weights_only=True)
-    model = SmallUNet()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--test-dir", type=Path, default=Path(r"D:\AIGC_Dataset\test_images"))
+    parser.add_argument("--threshold", type=float, default=0.40)
+    parser.add_argument("--tta", action="store_true")
+    parser.add_argument("--fill", action="store_true")
+    args = parser.parse_args()
+
+    state = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+    model = ResNet18UNet(pretrained_path=None, freeze_encoder=False)
     model.load_state_dict(state["model_state"])
     model.eval()
-    size = int(state["image_size"])
 
-    test_dir = DATA / "test_images"
-    images = sorted(p for p in test_dir.iterdir() if p.suffix.lower() == ".webp")
+    images = sorted(p for p in args.test_dir.iterdir() if p.suffix.lower() == ".webp")
     rows = []
     with torch.no_grad():
         for index, path in enumerate(images, 1):
@@ -49,25 +55,30 @@ def main() -> None:
             height, width = rgb.height, rgb.width
 
             def probability(image_pil):
-                logits = model(image_tensor(image_pil, size).unsqueeze(0))
+                tensor = torch.from_numpy(
+                    np.asarray(image_pil.resize((256, 256), Image.Resampling.BILINEAR))
+                ).permute(2, 0, 1).float().div_(255.0)[None]
+                logits = model(tensor)
                 prob = torch.sigmoid(logits[0, 0])
                 return F.interpolate(
                     prob[None, None], size=(height, width), mode="bilinear",
                     align_corners=False,
                 )[0, 0].numpy()
 
-            base = probability(rgb)
-            flipped = probability(rgb.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
-            fused = 0.5 * (base + flipped[:, ::-1])
-            mask = ndimage.binary_fill_holes(fused >= THRESHOLD)
+            fused = probability(rgb)
+            if args.tta:
+                flipped = probability(rgb.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
+                fused = 0.5 * (fused + flipped[:, ::-1])
+            mask = fused >= args.threshold
+            if args.fill:
+                mask = ndimage.binary_fill_holes(mask)
             rows.append({"ID": path.stem, "Predicted": mask_to_rle(mask)})
             if index % 100 == 0:
                 print(index, flush=True)
 
     submission = pd.DataFrame(rows, columns=["ID", "Predicted"])
-    out = CAND / "reproduction" / "submission_tier0.csv"
-    submission.to_csv(out, index=False)
-    print("saved", out, len(submission), "rows")
+    submission.to_csv(args.out, index=False)
+    print("saved", args.out, len(submission), "rows")
 
 
 if __name__ == "__main__":

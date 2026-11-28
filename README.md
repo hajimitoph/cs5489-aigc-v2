@@ -1,116 +1,136 @@
-# CS5489 AIGC Detection — Tier-0 推理优化
+# CS5489 AIGC Detection — ResNet18-UNet (4500/500)
 
-在 **Weighted BCE 复现权重** 上做的推理阶段优化：不重新训练，只改阈值、TTA 和后处理。
-验证集 500 张、原图分辨率、micro-IoU 从 **12.92% 提升到 17.90%**。
+用 **ImageNet 预训练的 ResNet18** 作为编码器，替换原来的随机初始化小 U-Net。
+在固定 4500/500 划分上，验证集原图 micro-IoU 从 **18.97% 提升到 35.03%**。
 
-> 注意：本仓库的权重是 CPU 复现值（0.5 阈值 12.92%），不是组里原始 `model.pth`（原记录 14.05%）。
-> 结论和趋势可直接参考，绝对数值会差约 1 个点。
-
----
-
-## 1. 改了什么
-
-| 改动 | 说明 |
-|---|---|
-| 阈值 0.5 → 0.35 | 模型偏保守，降低判定线以找回更多前景 |
-| 水平翻转 TTA | 原图和翻转图各推理一次，概率平均 |
-| 填洞（`scipy.ndimage.binary_fill_holes`） | 补上前景区域内部的小黑洞 |
-
-`project.py` 的 `predict_mask` 新增三个参数：
-
-```python
-predict_mask(model, image, device, size, threshold=0.5, tta=False, fill=False)
-```
-
-`test.ipynb` 的 `predict_binary_mask` 改为：
-
-```python
-return predict_mask(model, image, device, model.image_size,
-                    threshold=0.35, tta=True, fill=True)
-```
+> 本分支（`main`）放的是 **4500 张训练、500 张验证**的模型，指标干净可复现。
+> 最终 5000 全量模型在 `final-5000` 分支。
 
 ---
 
-## 2. 结果（500 张验证图，原图 micro-IoU）
+## 1. 结果
 
-| 模型 | 阈值 | TTA | fill | IoU | Precision | Recall | 预测前景 |
-|---|---|---:|---:|---:|---:|---:|---:|
-| Weighted（复现） | 0.50 | 否 | 否 | 12.92% | 29.3% | 18.8% | 8.4% |
-| Weighted（复现） | 0.40 | 否 | 否 | 15.22% | 22.0% | 33.2% | 19.7% |
-| Weighted（复现） | 0.35 | 否 | 否 | 17.55% | 20.4% | 55.5% | 35.5% |
-| Weighted（复现） | 0.35 | 是 | 否 | 17.72% | 20.4% | 57.3% | 36.6% |
-| **Weighted（复现）** | **0.35** | **是** | **是** | **17.90%** | **20.2%** | **61.2%** | **39.6%** |
-| Weighted（复现） | 0.30 | 是 | 是 | 16.02% | 16.6% | 83.3% | 65.7% |
+| 模型 | 训练数据 | 阈值 | IoU | Precision | Recall | 预测前景 |
+|---|---|---|---|---|---|---|
+| 小 U-Net + 增广 | 4500 | 0.35 | 18.97% | 23.0% | 51.9% | 29.5% |
+| ResNet18-UNet，冻结编码器 | 4500 | 0.45 | 29.63% | 38.7% | 55.9% | 18.9% |
+| **ResNet18-UNet，微调编码器** | **4500** | **0.45** | **35.03%** | **42.2%** | **67.5%** | **20.9%** |
 
-- 主要提升来自阈值（0.5→0.35，+4.6 个点）；
-- TTA +0.17，填洞 +0.18；
-- 0.30 反而降到 16.02%，预测前景 65.7%，误报过多。
+阈值对照（微调版，原图分辨率，TTA + fill）：
 
-### 指标含义
+| 阈值 | IoU | Precision | Recall | 预测前景 |
+|---|---|---|---|---|
+| 0.35 | 32.83% | 37.2% | 73.6% | 25.8% |
+| 0.40 | 33.98% | 39.6% | 70.7% | 23.3% |
+| **0.45** | **35.03%** | **42.2%** | **67.5%** | **20.9%** |
 
-```
-IoU       = TP / (TP + FP + FN)
-Precision = TP / (TP + FP)
-Recall    = TP / (TP + FN)
-预测前景  = (TP + FP) / 总像素
-```
-
-真实前景约 13%。
+- 预训练编码器本身贡献约 +10.7（18.97 → 29.63）；
+- 解冻微调再贡献约 +5.4（29.63 → 35.03）。
 
 ---
 
-## 3. 最终提交
+## 2. 结构
 
-- `weights/model.pth`：复现的 Weighted BCE 权重（468 KB，含 `model_state`、`image_size`）
-- `submission/submission_final.csv.gz`：完整提交文件（gzip 压缩，解压后 26 MB）
-- `submission/submission_sample.csv`：前 20 行，方便直接看格式
+```
+输入 256×256 RGB
+  → ResNet18（ImageNet 预训练）1/4、1/8、1/16、1/32 特征
+  → U-Net 解码器（4 级跳跃连接）
+  → 1×1 卷积 → mask
+```
 
-完整提交的格式：
+- 编码器：ResNet18，约 11.2M 参数；
+- 解码器：约 2.3M 参数；
+- 输入归一化：ImageNet mean/std，写在模型 buffer 里。
 
-- 500 行，列名 `ID,Predicted`
-- ID 保留前导零
-- 空 mask 2 张
-- 预测前景 41.5%
+---
 
-解压：
+## 3. 训练流程
+
+| 阶段 | 编码器 | 解码器 | 数据 | epoch |
+|---|---|---|---|---|
+| 1 | 冻结 | lr 1e-3 | 4500 | 8 |
+| 2 | lr 1e-4 | lr 1e-3 | 4500 | 5 |
+| 3（final-5000 分支） | 同阶段 2 | 同阶段 2 | 5000 | 8 |
+
+损失：加权 BCE（pos_weight≈2.76）+ soft Dice。
+
+---
+
+## 4. 推理
+
+```
+图像 resize 256
+→ ResNet18-UNet
+→ sigmoid
+→ 上采样回原图
+→ 阈值 0.45
+→ 水平翻转 TTA 平均
+→ 填洞（scipy.ndimage.binary_fill_holes）
+→ RLE（列优先、1-based）
+```
+
+---
+
+## 5. 文件
+
+```
+submission_candidate/
+├── test.ipynb        # Canvas 提交用，自动加载 model.pth
+├── project.py        # 模型、数据、predict_mask（含 threshold/tta/fill）
+├── resnet_unet.py    # ResNet18UNet 结构
+└── model.pth         # 4500 微调版（51.6 MB）
+tools/
+├── train_resnet_pipeline.py
+├── eval_resnet.py
+└── make_submission_resnet.py
+results/resnet_4500_metrics.json
+```
+
+---
+
+## 6. 复现
 
 ```bash
-gunzip submission/submission_final.csv.gz
+# 训练（需要 GPU 或 CPU）
+python tools/train_resnet_pipeline.py
+
+# 验证集评估
+python tools/eval_resnet.py --checkpoint submission_candidate/model.pth \
+  --thresholds 0.35 0.4 0.45 --tta --fill
 ```
 
-或者重新生成（见第 4 节）。
+数据路径需要在脚本顶部改成本机路径（`cache256`、`split.json`、`train_images`）。
 
 ---
 
-## 4. 复现
+## 7. Canvas 提交
 
-```bash
-# 依赖：numpy pandas pillow scipy torch
-python tools/tier0_eval.py            # 在 500 张验证图上重算上面的表
-python tools/make_tier0_submission.py # 用测试图生成完整 submission（会覆盖 submission/ 下的文件）
+把以下文件一起提交：
+
+```
+test.ipynb
+project.py
+resnet_unet.py
+model.pth
 ```
 
-数据路径写在脚本顶部：
-
-```python
-DATA = Path(r"D:\AIGC_Dataset")              # train.csv / train_images / test_images
-CAND = Path(r"...submission_candidate")       # 本目录的父级，含 project.py
-```
+`test.ipynb` 会自动选择 CUDA/CPU；`model.pth` 是 4500 微调版权重。
+TA 运行 500 张测试图约 3～5 分钟（CPU）。
 
 ---
 
-## 5. 如何合并到组里的仓库
+## 8. 环境说明
 
-1. 把 `project.py` 覆盖到 `experiments/phase6/submission_candidate/project.py`；
-2. 把 `test.ipynb` 覆盖到同目录；
-3. 把 `weights/model.pth` 放到同目录，命名 `model.pth`；
-4. 确认 `environment/requirements.txt` 里有 `scipy`（已有 `scipy==1.17.1`）。
+- 训练：AMD RX 9070 GRE，通过 `torch-directml` 0.2.5；
+- 推理：CPU / CUDA 均可，代码自动选择；
+- DirectML 每次进程退出后需要重启，训练脚本把三个阶段放在同一进程里；
+- CPU 与 GPU 的差异主要来自训练随机性，推理阶段 <0.3 个 IoU。
 
 ---
 
-## 6. 局限
+## 9. 局限
 
-- 权重是 CPU 复现，比组里原始记录低约 1 个点；
-- 0.35 阈值明显过分割（预测 41.5% vs 真实 13%），分数靠 recall 撑起来；
-- 如果报告里要放可视化，建议用 0.40（IoU 15.76%，预测前景 20.5%）并说明取舍；
-- 阈值是在这 500 张验证集上选的，存在选择偏差，正式报告应同时给出 0.5 的协议值。
+- 阈值 0.45 是在 500 张验证集上选的，存在选择偏差；
+- 预测前景 20.9%，真实约 13%，仍偏过分割；
+- 小目标（<1%）的 IoU 仍然很低；
+- ResNet18 仍是轻量模型，和 SOTA 篡改定位方法有差距。
